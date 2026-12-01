@@ -4142,7 +4142,10 @@ function renderLeads() {
   // 6. Populate Filters & Dynamic Injection
   // ==========================================
   const searchInput = clone.getElementById("opt-search-input");
-  if (searchInput) searchInput.value = State.filters.search || "";
+  if (searchInput) {
+    searchInput.value = State.filters.search || "";
+    searchInput.placeholder = "Search name, BTN, Kinetic ID, GAC, address...";
+  }
 
   const statusFilter = clone.getElementById("opt-filter-status");
   Config.leadStatuses.forEach((s) => {
@@ -4955,35 +4958,70 @@ function bulkExportSelected() {
 }
 
 function getFilteredLeads() {
-  const { status, search, assignedTo } = State.filters;
-  const q = (search || "").trim().toLowerCase();
+  const status = State.filters.status || "all";
+  const assignedTo = State.filters.assignedTo || "all";
+  const rawQ = (State.filters.search || "").trim().toLowerCase();
 
   // 🚀 FAST PATH: If nothing is filtered, bypass the entire array loop instantly
-  if (!q && status === "all" && assignedTo === "all") {
+  if (!rawQ && status === "all" && assignedTo === "all") {
     return State.leads;
   }
 
+  const cleanQ = rawQ.replace(/[,]+/g, " ").replace(/\s+/g, " ");
+  const hasLetters = /[a-z]/i.test(rawQ);
+  const digitQ = !hasLetters ? rawQ.replace(/\D/g, "") : "";
+
   return State.leads.filter(function (l) {
+    if (!l) return false;
+
     // 1. Status Match (Instant boolean escape)
     if (status !== "all" && l.status !== status) return false;
 
     // 2. Strict Agent Match (Instant boolean escape)
     if (assignedTo !== "all" && l.assignedTo !== assignedTo) return false;
 
-    // 3. Targeted Search Match (Only hits this if the lead passed steps 1 & 2)
-    if (q) {
-      const nameMatch = l.name && l.name.toLowerCase().includes(q);
-      const phoneMatch = l.phone && l.phone.includes(q);
+    // 3. Multi-Field Search (Name, Phone, BTN, CBR, Kinetic Lead ID, GAC, Address)
+    if (cleanQ) {
+      const name = String(l.name || "").toLowerCase();
+      const phone = String(l.phone || "").toLowerCase();
+      const btn = String(l.BTN || l.btn || "").toLowerCase();
+      const cbr = String(l.cbr || "").toLowerCase();
+      const kineticId = String(
+        l.kineticLeadId || l.Title || l.LeadID || "",
+      ).toLowerCase();
+      const gac = String(l.gac || l.GAC || "").toLowerCase();
+      const fullAddress = [l.address, l.city, l.state, l.zip]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .replace(/[,]+/g, " ")
+        .replace(/\s+/g, " ");
 
-      // Smart matching for your updated billing telephone and contact number metrics
-      const btnMatch = (l.BTN || l.btn) && String(l.BTN || l.btn).includes(q);
-      const cbrMatch = l.cbr && String(l.cbr).includes(q);
+      const textMatch =
+        name.includes(cleanQ) ||
+        phone.includes(cleanQ) ||
+        btn.includes(cleanQ) ||
+        cbr.includes(cleanQ) ||
+        kineticId.includes(cleanQ) ||
+        gac.includes(cleanQ) ||
+        fullAddress.includes(cleanQ);
 
-      // If it doesn't match any of our target fields, throw it away
-      if (!nameMatch && !phoneMatch && !btnMatch && !cbrMatch) return false;
+      if (textMatch) return true;
+
+      // Fallback for formatted pastes like "(610) 845-8068" or "610-845-8068"
+      if (digitQ.length >= 3) {
+        return (
+          phone.replace(/\D/g, "").includes(digitQ) ||
+          btn.replace(/\D/g, "").includes(digitQ) ||
+          cbr.replace(/\D/g, "").includes(digitQ) ||
+          gac.replace(/\D/g, "").includes(digitQ) ||
+          kineticId.replace(/\D/g, "").includes(digitQ)
+        );
+      }
+
+      return false;
     }
 
-    // Lead passed all tests!
     return true;
   });
 }
