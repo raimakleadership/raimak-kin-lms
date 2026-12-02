@@ -6304,15 +6304,59 @@ function renderActivity() {
 
   const { activityLog } = State;
 
-  // ✂️ DELETED: The Predictable Identity Map and Bulletproof Normalizer are completely gone!
-  // AgentDirectory now handles all of this globally.
+  // ==========================================
+  // 🧹 CASE-INSENSITIVE AGENT MERGER
+  // ==========================================
+  const toTitleCase = (str) => str.replace(/\b\w/g, (ch) => ch.toUpperCase());
 
-  // 1. EXTRACT UNIQUE DATA FOR DROPDOWNS (SORTED A–Z)
+  const getAgentKey = (raw) =>
+    String(AgentDirectory.getName(raw) || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+
+  // Map lowercase key -> preferred display name
+  const agentDisplayMap = new Map();
+
+  // Seed with exact contractor casing first so names like "McAlpine" win automatically
+  if (Array.isArray(State.contractors)) {
+    State.contractors.forEach((c) => {
+      const name = String((c && c.name) || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (name) agentDisplayMap.set(name.toLowerCase(), name);
+    });
+  }
+
+  activityLog.forEach((e) => {
+    const resolved = String(AgentDirectory.getName(e.agent) || "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!resolved) return;
+
+    const key = resolved.toLowerCase();
+    const existing = agentDisplayMap.get(key);
+
+    // Prefer a naturally capitalized name over an all-lowercase one
+    if (!existing || (existing === key && resolved !== key)) {
+      agentDisplayMap.set(key, resolved);
+    }
+  });
+
+  const formatDisplayByKey = (key) => {
+    if (!key) return "";
+    const best = agentDisplayMap.get(key) || key;
+    return best === key && !best.includes("@") ? toTitleCase(best) : best;
+  };
+
+  const getAgentDisplayName = (raw) => formatDisplayByKey(getAgentKey(raw));
+
+  // 1. EXTRACT UNIQUE DATA FOR DROPDOWNS (MERGED & SORTED A–Z)
   const uniqueAgents = [
-    ...new Set(
-      activityLog.map((e) => AgentDirectory.getName(e.agent)).filter(Boolean),
-    ),
-  ].sort((a, b) => a.localeCompare(b));
+    ...new Set(activityLog.map((e) => getAgentKey(e.agent)).filter(Boolean)),
+  ]
+    .map((key) => ({ key, label: formatDisplayByKey(key) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
 
   const uniqueActions = [
     ...new Set(activityLog.map((e) => (e.action || "").trim()).filter(Boolean)),
@@ -6353,7 +6397,7 @@ function renderActivity() {
 
           <select id="filter-agent" class="form-input" style="padding:6px 24px 6px 10px; font-size:13px; min-width:130px; max-width:160px;">
             <option value="all">All Agents</option>
-            ${uniqueAgents.map((a) => `<option value="${escHtml(a)}">${escHtml(a)}</option>`).join("")}
+            ${uniqueAgents.map((a) => `<option value="${escHtml(a.key)}">${escHtml(a.label)}</option>`).join("")}
           </select>
 
           <select id="filter-action" class="form-input" style="padding:6px 24px 6px 10px; font-size:13px; min-width:130px; max-width:160px;">
@@ -6423,12 +6467,10 @@ function renderActivity() {
         ? new Date(endDateStr + "T23:59:59").getTime()
         : Infinity;
 
-    // Step A: Filter by Agent, Action, AND Date
+    // Step A: Filter by Agent (case-insensitive), Action, AND Date
     let processedLog = activityLog.filter(function (e) {
-      // 🚀 UPGRADE: Match using the global directory
       const matchAgent =
-        selectedAgent === "all" ||
-        AgentDirectory.getName(e.agent) === selectedAgent;
+        selectedAgent === "all" || getAgentKey(e.agent) === selectedAgent;
       const matchAction =
         selectedAction === "all" || (e.action || "").trim() === selectedAction;
 
@@ -6474,7 +6516,6 @@ function renderActivity() {
       return;
     }
 
-    // 🚀 THE UPGRADE: Inject the raw array index and add a pointer cursor
     tbody.innerHTML = displayLog
       .map(function (e) {
         const rawIndex = activityLog.indexOf(e);
@@ -6483,8 +6524,7 @@ function renderActivity() {
           <td class="td-mono">${formatDateTime(e.timestamp)}</td>
           <td>${escHtml(e.leadName || e.leadId || "—")}</td>
           <td><span class="action-badge">${escHtml(e.action || "—")}</span></td>
-          <!-- 🚀 UPGRADE: Clean name format in the table row -->
-          <td>${escHtml(AgentDirectory.getName(e.agent) || "—")}</td>
+          <td>${escHtml(getAgentDisplayName(e.agent) || "—")}</td>
           <td class="td-notes" style="max-width: 200px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escHtml(e.notes || "")}</td>
         </tr>`;
       })
@@ -6498,12 +6538,12 @@ function renderActivity() {
     const entry = activityLog[rawIndex];
     if (!entry) return;
 
-    // 🚀 UPGRADE: Clean modal logic
-    const currentAgent = AgentDirectory.getName(entry.agent);
+    const currentAgentKey = getAgentKey(entry.agent);
+    const currentAgent = formatDisplayByKey(currentAgentKey) || "—";
 
-    // Grab all logs for this specific agent and sort newest -> oldest
+    // Grab all logs for this agent (merged across casings) and sort newest -> oldest
     const agentLogs = activityLog
-      .filter((e) => AgentDirectory.getName(e.agent) === currentAgent)
+      .filter((e) => getAgentKey(e.agent) === currentAgentKey)
       .sort(
         (a, b) =>
           new Date(b.timestamp || 0).getTime() -
@@ -6513,7 +6553,6 @@ function renderActivity() {
     const entryIndex = agentLogs.indexOf(entry);
     let timeSinceLast = "— (First logged action)";
 
-    // If it's not their oldest action, look at the NEXT older item in their array
     if (entryIndex < agentLogs.length - 1) {
       const previousEntry = agentLogs[entryIndex + 1];
       const diffMs =
@@ -6532,13 +6571,11 @@ function renderActivity() {
       }
     }
 
-    // Build and inject the modal
     const overlay = document.createElement("div");
     overlay.style.cssText =
       "position:fixed; top:0; left:0; width:100vw; height:100vh; background:rgba(13, 27, 62, 0.6); z-index:9999; display:flex; align-items:center; justify-content:center; backdrop-filter: blur(3px);";
 
     const modal = document.createElement("div");
-    // 🛡️ THE FIX: Re-applying dark text color to ensure readability
     modal.style.cssText =
       "background:#fff; padding:24px; border-radius:12px; width:450px; max-width:90vw; box-shadow:0 10px 25px rgba(0,0,0,0.2); display:flex; flex-direction:column; gap:16px; color:#0D1B3E;";
 
@@ -6578,7 +6615,6 @@ function renderActivity() {
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
 
-    // Close logic
     const closeIt = () => overlay.remove();
     document.getElementById("closeModalBtn").onclick = closeIt;
     overlay.onclick = (e) => {
