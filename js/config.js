@@ -119,6 +119,7 @@ const Config = {
       "f.barrett@raimak.com",
       "s.polanco@raimak.com",
       "a.reynolds@raimak.com",
+      "a.garza@raimak.com",
     ],
   },
 
