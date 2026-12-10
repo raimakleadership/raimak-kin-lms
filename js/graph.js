@@ -1498,24 +1498,17 @@ const Graph = (() => {
     const prev = lead ? lead.previousAgents || "" : "";
     const newPrev = prev ? prev + ", " + currentAgent : currentAgent;
 
-    // 🚀 THE FIX: Stamp it with today's date instead of null
     const todayDate = new Date().toISOString().split("T")[0];
 
-    // 🛑 THE INTERCEPTOR: Check if this lead has the D2D bounty flag
-    const isFlagged =
-      lead &&
-      (lead.flaggedForExport === true || lead.FlaggedForExport === true);
-
-    // If flagged, lock it away. Otherwise, toss it back in the "New" pool.
-    const targetStatus = isFlagged ? "D2D Lead" : "New";
-
     await updateLead(leadId, {
-      Status: targetStatus,
+      Status: "New",
       Agent_x0020_Assigned: null,
       PreviousAgents: newPrev,
-      CallbackDateTime: null,
-      LastTouchedOn: todayDate, // Resets the clock!
+      Notes: null,
+      LastTouchedOn: todayDate,
     });
+
+    if (lead) lead.notes = "";
   }
 
   // 🚀 MAC FIX: Bulletproof Date Parser for WebKit/Safari/Mac Chrome
