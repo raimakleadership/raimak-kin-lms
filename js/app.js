@@ -928,82 +928,32 @@ async function recycleLeadAction(leadId, currentAgent, leadName) {
   }
 }
 
-async function recycleAllLeads() {
-  if (!isAdmin()) return;
+async function recycleLead(leadId, currentAgent) {
+  await resolveSiteIds();
 
-  // ==========================================
-  // 🛑 THE DOUBLE-TAP DELTA SYNC
-  // ==========================================
-  setLoading(true);
-  try {
-    const lastSyncDate = localStorage.getItem("RaimakKineticLeadsLastSyncDate");
-    UI.showToast("Syncing leads...", "info");
-    State.leads = await Graph.getLeads(lastSyncDate, State.leads);
-  } catch (err) {
-    console.error("Delta Sync Error:", err);
-    setLoading(false);
-    UI.showToast("Cannot proceed: Live sync failed", "error");
-    return; // 💀 Hard Stop
-  }
-  setLoading(false); // Turn off the spinner so the confirm dialog isn't blocked
+  const lead = State
+    ? State.leads.find(function (l) {
+        return l.id === leadId;
+      })
+    : null;
 
-  // Note: Filtering against the freshly synced State.leads
-  const recycleLeads = State.leads.filter((l) => {
-    return l.flags && l.flags.includes("needs_recycle");
+  const prev = lead ? lead.previousAgents || "" : "";
+  const newPrev = prev ? prev + ", " + currentAgent : currentAgent;
+
+  const todayDate = new Date().toISOString().split("T")[0];
+
+  await updateLead(leadId, {
+    Status: "New",
+    Agent_x0020_Assigned: null,
+    PreviousAgents: newPrev,
+    Notes: null,
+    CallbackDateTime: null,
+    LastTouchedOn: todayDate,
   });
 
-  if (!recycleLeads.length) {
-    UI.showToast("No leads to recycle.", "info");
-    return;
-  }
-
-  const leadWord = recycleLeads.length !== 1 ? "leads" : "lead";
-
-  if (
-    !confirm(
-      `Recycle ALL ${recycleLeads.length} ${leadWord} in the queue?\n\nThis will:\n• Reset all their statuses to New\n• Unassign them from their current agents\n• Record previous assignment history\n\nThis cannot be undone.`,
-    )
-  ) {
-    return;
-  }
-
-  setLoading(true);
-  try {
-    // Process in concurrent chunks of 10 to prevent SharePoint rate limits
-    const batchSize = 10;
-
-    for (let i = 0; i < recycleLeads.length; i += batchSize) {
-      // Slice out the next 10 leads
-      const chunk = recycleLeads.slice(i, i + batchSize);
-
-      // Process all 10 leads in this chunk at the exact same time
-      await Promise.all(
-        chunk.map(async (lead) => {
-          await Graph.recycleLead(lead.id, lead.assignedTo || "");
-
-          await Graph.logActivity({
-            LeadID: lead.id,
-            Title: lead.name,
-            ActionType: "Recycled",
-            AgentEmail: (State.currentUser && State.currentUser.email) || "",
-            Notes: `Bulk recycled by admin — previous agent: ${lead.assignedTo || "unknown"}`,
-          });
-        }),
-      );
-    }
-
-    UI.showToast(
-      `Recycled ${recycleLeads.length} ${leadWord} successfully!`,
-      "success",
-    );
-
-    await loadAllData();
-    renderDashboard();
-  } catch (err) {
-    console.error("Bulk Recycle Error:", err);
-    UI.showToast("Failed: " + err.message, "error");
-  } finally {
-    setLoading(false);
+  if (lead) {
+    lead.notes = "";
+    lead.callbackAt = null;
   }
 }
 
