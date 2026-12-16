@@ -278,16 +278,18 @@ const Graph = (() => {
         l.status !== "Deleted",
     );
 
-    // 🚀 MAC FIX #2: Use safeDate on the modified timestamps so the math doesn't fail
-    const validTimestamps = updatedBatch
-      .map((l) => {
-        const dateToParse = l.modified || l.lastModifiedDateTime;
-        return safeDate(dateToParse).getTime();
-      })
-      .filter((t) => !isNaN(t));
+    // 🚀 STACK-SAFE FIX: Find newest modified timestamp without Math.max(...spread)
+    let maxTime = -Infinity;
+    for (let i = 0; i < updatedBatch.length; i++) {
+      const dateToParse =
+        updatedBatch[i].modified || updatedBatch[i].lastModifiedDateTime;
+      const t = safeDate(dateToParse).getTime();
+      if (!isNaN(t) && t > maxTime) {
+        maxTime = t;
+      }
+    }
 
-    if (validTimestamps.length > 0) {
-      const maxTime = Math.max(...validTimestamps);
+    if (maxTime !== -Infinity) {
       localStorage.setItem(
         "RaimakKineticLeadsLastSyncDate",
         new Date(maxTime).toISOString(),
@@ -946,14 +948,17 @@ const Graph = (() => {
       (a, b) => new Date(b.timestamp) - new Date(a.timestamp),
     );
 
-    // 🚀 MAC FIX: Use safeDate when saving the newest timestamp
-    const validTimestamps = newLogs
-      .map((log) => safeDate(log.timestamp).getTime())
-      .filter((time) => !isNaN(time));
+    // 🚀 STACK-SAFE FIX: Find newest timestamp without Math.max(...spread)
+    let maxTime = -Infinity;
+    for (let i = 0; i < newLogs.length; i++) {
+      const t = safeDate(newLogs[i].timestamp).getTime();
+      if (!isNaN(t) && t > maxTime) {
+        maxTime = t;
+      }
+    }
 
     let newLastSyncDate = lastSyncDate;
-    if (validTimestamps.length > 0) {
-      const maxTime = Math.max(...validTimestamps);
+    if (maxTime !== -Infinity) {
       newLastSyncDate = new Date(maxTime).toISOString();
       localStorage.setItem(
         "RaimakKineticActivityLastSyncDate",
