@@ -1510,10 +1510,14 @@ const Graph = (() => {
       Agent_x0020_Assigned: null,
       PreviousAgents: newPrev,
       Notes: null,
+      CallbackDateTime: null,
       LastTouchedOn: todayDate,
     });
 
-    if (lead) lead.notes = "";
+    if (lead) {
+      lead.notes = "";
+      lead.callbackAt = null;
+    }
   }
 
   // 🚀 MAC FIX: Bulletproof Date Parser for WebKit/Safari/Mac Chrome

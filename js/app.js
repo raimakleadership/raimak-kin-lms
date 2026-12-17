@@ -928,33 +928,208 @@ async function recycleLeadAction(leadId, currentAgent, leadName) {
   }
 }
 
-async function recycleLead(leadId, currentAgent) {
-  await resolveSiteIds();
+async function recycleAllLeads() {
+  if (!isAdmin()) return;
 
-  const lead = State
-    ? State.leads.find(function (l) {
-        return l.id === leadId;
-      })
-    : null;
+  // ==========================================
+  // 🛑 THE DOUBLE-TAP DELTA SYNC
+  // ==========================================
+  setLoading(true);
+  try {
+    const lastSyncDate = localStorage.getItem("RaimakKineticLeadsLastSyncDate");
+    UI.showToast("Syncing leads...", "info");
+    State.leads = await Graph.getLeads(lastSyncDate, State.leads);
+  } catch (err) {
+    console.error("Delta Sync Error:", err);
+    setLoading(false);
+    UI.showToast("Cannot proceed: Live sync failed", "error");
+    return; // 💀 Hard Stop
+  }
+  setLoading(false); // Turn off the spinner so the confirm dialog isn't blocked
 
-  const prev = lead ? lead.previousAgents || "" : "";
-  const newPrev = prev ? prev + ", " + currentAgent : currentAgent;
-
-  const todayDate = new Date().toISOString().split("T")[0];
-
-  await updateLead(leadId, {
-    Status: "New",
-    Agent_x0020_Assigned: null,
-    PreviousAgents: newPrev,
-    Notes: null,
-    CallbackDateTime: null,
-    LastTouchedOn: todayDate,
+  // Note: Filtering against the freshly synced State.leads
+  const recycleLeads = State.leads.filter((l) => {
+    return l.flags && l.flags.includes("needs_recycle");
   });
 
-  if (lead) {
-    lead.notes = "";
-    lead.callbackAt = null;
+  if (!recycleLeads.length) {
+    UI.showToast("No leads to recycle.", "info");
+    return;
   }
+
+  const leadWord = recycleLeads.length !== 1 ? "leads" : "lead";
+
+  if (
+    !confirm(
+      `Recycle ALL ${recycleLeads.length} ${leadWord} in the queue?\n\nThis will:\n• Reset all their statuses to New\n• Unassign them from their current agents\n• Record previous assignment history\n\nThis cannot be undone.`,
+    )
+  ) {
+    return;
+  }
+
+  setLoading(true);
+  try {
+    // Process in concurrent chunks of 10 to prevent SharePoint rate limits
+    const batchSize = 10;
+
+    for (let i = 0; i < recycleLeads.length; i += batchSize) {
+      // Slice out the next 10 leads
+      const chunk = recycleLeads.slice(i, i + batchSize);
+
+      // Process all 10 leads in this chunk at the exact same time
+      await Promise.all(
+        chunk.map(async (lead) => {
+          await Graph.recycleLead(lead.id, lead.assignedTo || "");
+
+          await Graph.logActivity({
+            LeadID: lead.id,
+            Title: lead.name,
+            ActionType: "Recycled",
+            AgentEmail: (State.currentUser && State.currentUser.email) || "",
+            Notes: `Bulk recycled by admin — previous agent: ${lead.assignedTo || "unknown"}`,
+          });
+        }),
+      );
+    }
+
+    UI.showToast(
+      `Recycled ${recycleLeads.length} ${leadWord} successfully!`,
+      "success",
+    );
+
+    await loadAllData();
+    renderDashboard();
+  } catch (err) {
+    console.error("Bulk Recycle Error:", err);
+    UI.showToast("Failed: " + err.message, "error");
+  } finally {
+    setLoading(false);
+  }
+}
+
+function startSalesFeedPolling() {
+  if (State.salesFeedTimer) clearTimeout(State.salesFeedTimer);
+
+  let knownSaleIds = new Set(
+    (State.todaySales || []).map(function (l) {
+      return l.id;
+    }),
+  );
+
+  async function pollSalesData() {
+    if (document.visibilityState === "hidden") {
+      State.salesFeedTimer = setTimeout(
+        pollSalesData,
+        Config.salesFeedInterval || 60000,
+      );
+      return;
+    }
+    console.log("Polling sales data...");
+    try {
+      // 🚀 THE IPHONE 7 FIX: The RAM "Amnesia" Backup
+      // If Safari rejects the physical storage save, we hold the sync date in memory.
+      const leadsSyncDate = localStorage.getItem(
+        "RaimakKineticLeadsLastSyncDate",
+      );
+      const userEmail = State.currentUser ? State.currentUser.email : null;
+
+      const [updatedLeads, logData, suspensionExpiration] = await Promise.all([
+        Graph.getLeads(leadsSyncDate, State.leads),
+        Graph.getActivityLog(State.lastSyncDate, State.activityLog),
+        userEmail
+          ? Graph.checkSuspensionStatus(userEmail).catch((err) => {
+              console.warn("Suspension check skipped/failed this poll:", err);
+              return null;
+            })
+          : Promise.resolve(null),
+      ]);
+
+      if (suspensionExpiration) {
+        console.warn("Agent suspended mid-session! Locking app.");
+        State.isSuspended = true;
+        State.suspensionUntil = suspensionExpiration;
+
+        const mainContent = document.getElementById("main-content");
+        const template = document.getElementById("tmpl-suspended");
+        const sidebar = document.getElementById("sidebar");
+
+        if (sidebar) sidebar.style.display = "none";
+
+        if (mainContent && template) {
+          mainContent.style.marginLeft = "0";
+          mainContent.style.width = "100%";
+          mainContent.innerHTML = "";
+          mainContent.appendChild(template.content.cloneNode(true));
+
+          if (typeof startSuspensionCountdown === "function") {
+            startSuspensionCountdown(suspensionExpiration);
+          }
+        }
+        return;
+      }
+
+      State.leads = updatedLeads;
+      State.activityLog = logData.updatedLogs;
+      State.lastSyncDate = logData.newSyncDate;
+
+      const newSales = Graph.getTodaySales(State.activityLog);
+      State.todaySales = newSales;
+
+      const newOnes = newSales.filter((l) => !knownSaleIds.has(l.id));
+      if (newOnes.length > 0) {
+        if (typeof Ticker !== "undefined" && Ticker.update) Ticker.update();
+        if (typeof UI !== "undefined" && UI.showConfetti) UI.showConfetti();
+        newOnes.forEach((l) => knownSaleIds.add(l.id));
+      }
+
+      if (State.currentView === "dashboard") {
+        updateDashboardUI(newSales);
+      }
+    } catch (e) {
+      console.error("Sync polling error:", e);
+    }
+
+    State.salesFeedTimer = setTimeout(pollSalesData, Config.salesFeedInterval);
+  }
+
+  function updateDashboardUI(newSales) {
+    const feed = document.getElementById("dash-sales-feed");
+    const time = document.getElementById("sales-feed-time");
+    if (!feed) return;
+
+    if (time) {
+      time.textContent = "Updated " + formatTime(new Date().toISOString());
+    }
+
+    if (!newSales || !newSales.length) {
+      feed.innerHTML = `<p class="empty-state" style="padding:24px; text-align:center;">No sales yet today.</p>`;
+      return;
+    }
+
+    feed.innerHTML = [...newSales]
+      .sort((a, b) => new Date(b.saleTime) - new Date(a.saleTime))
+      .slice(0, 6)
+      .map(function (l) {
+        const displayAgent = l.soldBy || "Unassigned";
+        const displayName = l.name || "Unknown Lead";
+
+        return `
+          <div class="sale-entry">
+            <div class="sale-icon">🎉</div>
+            <div class="sale-info">
+              <span class="sale-name">${escHtml(displayName)}</span>
+              <span class="sale-agent">${escHtml(displayAgent)}</span>
+            </div>
+            <span class="sale-time">${formatTime(l.saleTime)}</span>
+          </div>`;
+      })
+      .join("");
+  }
+
+  State.salesFeedTimer = setTimeout(
+    pollSalesData,
+    Config.salesFeedInterval || 60000,
+  );
 }
 
 function startSalesFeedPolling() {
