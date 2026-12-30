@@ -1621,6 +1621,32 @@ const Graph = (() => {
     return res;
   }
 
+  async function createSupportTicket(payload) {
+    await resolveSiteIds();
+
+    const listId =
+      (lists && lists.supportTickets) || "a60cb20d-9042-4d1f-81ca-2ffeefab3b92";
+    const leadshipSite =
+      siteIds.leadship ||
+      `${Config.sharePoint.hostname}:/sites/RaimakLeadship:`;
+
+    const url = `${base}/sites/${leadshipSite}/lists/${listId}/items`;
+
+    return await apiFetch(url, {
+      method: "POST",
+      body: {
+        fields: {
+          Title: payload.Title,
+          Agent: payload.Agent,
+          Body: payload.Body,
+          Status: payload.Status || "Unresolved",
+          Origin: payload.Origin || "Kinetic LMS",
+          DebugOutput: payload.DebugOutput || "",
+        },
+      },
+    });
+  }
+
   return {
     apiFetch,
     getLeads,

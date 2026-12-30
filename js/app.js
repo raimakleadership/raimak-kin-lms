@@ -458,6 +458,7 @@ window.addEventListener("DOMContentLoaded", async function () {
     Points.updateHUD();
     renderDashboard();
     Ticker.update();
+    LightTickets.init();
   } catch (err) {
     console.error("Boot error:", err);
     showLoginScreen();
@@ -5353,35 +5354,6 @@ async function handleFileSelect(event) {
   event.target.value = "";
 }
 
-// The CSV Parser (Handles quotes and commas flawlessly)
-function parseCSV(text) {
-  // 🚀 THE SMALL UPGRADE: .replace(/\r/g, "") strips Windows carriage returns before splitting!
-  const lines = text
-    .replace(/\r/g, "")
-    .split("\n")
-    .filter((line) => line.trim() !== "");
-  const headers = lines[0].split(",").map((h) => h.trim().replace(/"/g, ""));
-  const data = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const values = lines[i]
-      .split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/)
-      .map((v) => v.trim().replace(/"/g, ""));
-    let row = {};
-
-    headers.forEach((h, index) => {
-      row[h] = values[index] || "";
-    });
-    data.push(row);
-  }
-  return data;
-}
-
-/**
- * Smart CSV Field Lookup:
- * Hunts down a column value in a parsed CSV row regardless of UPPERCASE,
- * lowercase, or accidental leading/trailing spaces in the column header.
- */
 function getCSVField(row, candidates) {
   if (!row || !candidates || !Array.isArray(candidates)) return "";
 
@@ -5411,32 +5383,81 @@ function getCSVField(row, candidates) {
   return "";
 }
 
-/**
- * Maps a raw CSV row into a clean SharePoint Graph API fields payload.
- * Strictly uses internal SharePoint column names to prevent 400 Bad Request errors.
- */
-function mapCSVRowToSharePointFields(row, selectedLeadType) {
-  // 1. NAME RESOLUTION
-  const firstName = getCSVField(row, ["First Name", "FirstName", "First"]);
-  const lastName = getCSVField(row, ["Last Name", "LastName", "Last"]);
-  const fullName = `${firstName} ${lastName}`.trim();
+function parseCSV(text) {
+  const lines = text
+    .replace(/^\uFEFF/, "")
+    .replace(/\r/g, "")
+    .split("\n")
+    .filter((line) => line.trim() !== "");
+  const headers = lines[0].split(",").map((h) => h.trim().replace(/"/g, ""));
+  const data = [];
 
-  // 2. ADDRESS RESOLUTION
-  const address1 = getCSVField(row, ["Address 1", "Address1", "StreetAddress"]);
-  const address2 = getCSVField(row, ["Address 2", "Address2", "Apt"]);
+  for (let i = 1; i < lines.length; i++) {
+    const values = lines[i]
+      .split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/)
+      .map((v) => v.trim().replace(/"/g, ""));
+    let row = {};
+
+    headers.forEach((h, index) => {
+      row[h] = values[index] || "";
+    });
+    data.push(row);
+  }
+  return data;
+}
+
+function mapCSVRowToSharePointFields(row, selectedLeadType) {
+  // 1. NAME RESOLUTION (supports First/Last OR combined CUSTOMER_NAME in "LAST, FIRST" or "FIRST LAST")
+  let firstName = getCSVField(row, ["First Name", "FirstName", "First"]);
+  let lastName = getCSVField(row, ["Last Name", "LastName", "Last"]);
+
+  if (!firstName && !lastName) {
+    const combined = getCSVField(row, [
+      "CUSTOMER_NAME",
+      "Customer Name",
+      "Name",
+      "Full Name",
+    ]);
+    if (combined) {
+      if (combined.includes(",")) {
+        const [last, ...rest] = combined.split(",");
+        lastName = (last || "").trim();
+        firstName = rest.join(",").trim();
+      } else {
+        const parts = combined.split(/\s+/);
+        firstName = parts.shift() || "";
+        lastName = parts.join(" ");
+      }
+    }
+  }
+
+  // 2. ADDRESS RESOLUTION (added ADDRESS_LINE_1 / ADDRESS_LINE_2)
+  const address1 = getCSVField(row, [
+    "Address 1",
+    "Address1",
+    "StreetAddress",
+    "ADDRESS_LINE_1",
+    "Address",
+  ]);
+  const address2 = getCSVField(row, [
+    "Address 2",
+    "Address2",
+    "Apt",
+    "ADDRESS_LINE_2",
+  ]);
   const fullWorkAddress = address2
     ? `${address1} ${address2}`.trim()
     : address1;
 
   const city = getCSVField(row, ["City"]);
-  const state = getCSVField(row, ["State"], "FL");
+  const state = getCSVField(row, ["State"]) || "FL";
   const zip = getCSVField(row, ["Zip", "ZipCode", "PostalCode"]);
 
   // 3. KINETIC SPECIFIC FIELDS
-  const btn = getCSVField(row, ["Primary BTN", "BTN"]);
-  const cbr = getCSVField(row, ["CBR"]);
+  const btn = getCSVField(row, ["Primary BTN", "BTN", "KIN BTN PHONE"]);
+  const cbr = getCSVField(row, ["CBR", "CAN_BE_REACHED"]);
   const gac = getCSVField(row, ["Global Account Number", "GAC"]);
-  const leadId = getCSVField(row, ["LeadID", "CMS ID"]);
+  const leadId = getCSVField(row, ["LeadID", "CMS ID", "ADDRESS_ID"]);
   const notesValue = getCSVField(row, ["Notes", "Note"]);
 
   // 4. BUILD THE FINAL SHAREPOINT GRAPH PAYLOAD
@@ -5467,42 +5488,47 @@ async function uploadLeadsToSharePoint(csvData, leadType) {
   // ==========================================
   // 🛡️ 1. THE IN-MEMORY BOUNCER (Deduplication)
   // ==========================================
-
-  // Helper function to violently sanitize strings for perfect matching
   const cleanAddr = (str) =>
-    (str || "").toLowerCase().replace(/[^a-z0-9]/g, ""); // Strips all spaces, commas, periods
+    (str || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
-  // 🚀 KINETIC UPGRADE: Deduplicate using ONLY the Address
+  // Return null for blank addresses so empty strings never collide as "ADDR_"
   const generateKey = (fullAddress) => {
-    return `ADDR_${cleanAddr(fullAddress)}`;
+    const cleaned = cleanAddr(fullAddress);
+    return cleaned ? `ADDR_${cleaned}` : null;
   };
 
   const existingKeys = new Set();
   (State.leads || []).forEach((lead) => {
     const key = generateKey(lead.address);
-    existingKeys.add(key);
+    if (key) existingKeys.add(key);
   });
 
   const validLeads = [];
   let duplicateCount = 0;
 
   csvData.forEach((row) => {
-    // Build the exact same full address that mapCSVRowToSharePointFields builds
     const address1 = getCSVField(row, [
       "Address 1",
       "Address1",
       "StreetAddress",
+      "ADDRESS_LINE_1",
+      "Address",
     ]);
-    const address2 = getCSVField(row, ["Address 2", "Address2", "Apt"]);
+    const address2 = getCSVField(row, [
+      "Address 2",
+      "Address2",
+      "Apt",
+      "ADDRESS_LINE_2",
+    ]);
     const fullAddress = address2 ? `${address1} ${address2}`.trim() : address1;
 
     const key = generateKey(fullAddress);
 
-    if (existingKeys.has(key)) {
+    if (key && existingKeys.has(key)) {
       duplicateCount++;
     } else {
       validLeads.push(row);
-      existingKeys.add(key);
+      if (key) existingKeys.add(key);
     }
   });
 
@@ -5557,7 +5583,6 @@ async function uploadLeadsToSharePoint(csvData, leadType) {
     }
 
     const batchRequests = chunk.map((row, index) => {
-      // Passes the row down to your unchanged mapper function
       const mappedFields = mapCSVRowToSharePointFields(row, leadType);
 
       return {
